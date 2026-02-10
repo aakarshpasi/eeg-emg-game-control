@@ -1,0 +1,6 @@
+venv/
+__pycache__/
+*.DS_Store
+debug_brainflow.py
+test_eye_movement.py
+test_relaxation.py

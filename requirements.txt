@@ -1,0 +1,4 @@
+brainflow==5.19.0
+numpy==2.3.5
+pygame==2.6.1
+setuptools==80.9.0
