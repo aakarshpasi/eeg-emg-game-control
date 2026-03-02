@@ -6,7 +6,7 @@ from src.game_engine import GameEngine
 
 def main():
     print("Initializing BCI Manager...")
-    bci = BCIManager(board_id=BoardIds.CYTON_BOARD.value, serial_port="/dev/cu.usbserial-DP05IPBZ")
+    bci = BCIManager(board_id=BoardIds.CYTON_BOARD.value, serial_port="/dev/cu.SLAB_USBtoUART")
     #bci = BCIManager()
     bci.start_stream()
 

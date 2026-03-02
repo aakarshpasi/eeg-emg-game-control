@@ -1,432 +1,10 @@
 import pygame
-import random
-import math
 from src.levels import LEVEL_LIST
-
-# ==========================================
-# 0. STATES
-# ==========================================
-STATE_MENU = "MENU"
-STATE_PLAYING = "PLAYING"
-STATE_LEVEL_CLEARED = "LEVEL_CLEARED"
-STATE_GAME_OVER = "GAME_OVER"
-STATE_PAUSED = "PAUSED"
-
-# ==========================================
-# 1. SETTINGS & CONSTANTS
-# ==========================================
-SCREEN_WIDTH = 800
-SCREEN_HEIGHT = 600
-FPS = 60
-
-# Colors
-COLOR_BG = (30, 30, 30)
-COLOR_PLAYER = (0, 255, 128)
-COLOR_PLATFORM = (100, 100, 100)
-COLOR_BULLET = (255, 50, 50)
-COLOR_ENEMY = (128, 0, 128)
-COLOR_MANGO = (255, 215, 0)
-
-# Physics Constants
-GRAVITY = 0.9
-JUMP_FORCE = -16
-MOVE_SPEED = 6
-FRICTION = 0.8
-
-# Misc Constants
-CAMERA_LERP_FACTOR = 0.05
-WALL_TOLERANCE = 5
+from src.constants import *
+from src.entities import Player, Enemy, GoldenMango, Bullet
+from src.particles import DustParticle, StarParticle
 
 
-# ==========================================
-# 2. PLAYER CLASS
-# ==========================================
-class Player(pygame.sprite.Sprite):
-    def __init__(self, x, y):
-        super().__init__()
-        # Visuals
-        self.animations = {'idle': [], 'walk': [], 'shoot': []}
-        self.animation_index = 0
-        self.animation_speed = 0.15
-        self.current_state = 'idle'
-        
-        try:
-            # Load Idle
-            idle_surf = pygame.image.load("assets/images/player_idle.png").convert_alpha()
-            self.animations['idle'].append(pygame.transform.scale(idle_surf, (60, 60)))
-            
-            # Load Walk
-            walk1 = pygame.image.load("assets/images/player_walk1.png").convert_alpha()
-            
-            self.animations['walk'] = [
-                pygame.transform.scale(walk1, (60, 60)),
-                self.animations['idle'][0]
-            ]
-
-            # Load Shoot
-            shoot_surf = pygame.image.load("assets/images/player_shoot.png").convert_alpha()
-            self.animations['shoot'].append(pygame.transform.scale(shoot_surf, (60, 60)))
-
-        except (FileNotFoundError, pygame.error):
-            print("Warning: Player sprites not found, using fallback.")
-            fallback = pygame.Surface((60, 60))
-            fallback.fill(COLOR_PLAYER)
-            self.animations['idle'] = [fallback]
-            self.animations['walk'] = [fallback]
-            self.animations['shoot'] = [fallback]
-            
-        self.image = self.animations['idle'][0]
-        # Hitbox adjustment: thinner visual
-        self.rect = pygame.Rect(x, y, 30, 60) # Width 30, Height 60
-        self.rect.topleft = (x, y)
-
-        # Combat Stats
-        self.hp = 3
-        self.max_hp = 3
-        self.invincible_timer = 0  # Frames remaining of invincibility
-        self.knockback_timer = 0   # Frames where control is lost
-        
-        # Physics
-        self.velocity_y = 0
-        self.velocity_x = 0
-        self.on_ground = False
-        self.facing_right = True
-
-    def take_damage(self, source_rect=None):
-        """Returns True if damage was actually taken"""
-        if self.invincible_timer > 0:
-            return False # Ignore damage if invincible
-        
-        self.hp -= 1
-        self.invincible_timer = 60 # 1 second of invincibility
-        
-        if source_rect:
-            # Knockback
-            self.knockback_timer = 15 # 0.25s loss of control
-            self.velocity_y = -8      # Bounce up
-            if self.rect.centerx < source_rect.centerx:
-                self.velocity_x = -10 # Knock left
-            else:
-                self.velocity_x = 10  # Knock right
-
-        return True
-
-    def update(self, inputs, platforms):
-        """
-        inputs: dict {'left': bool, 'right': bool, 'jump': bool}
-        platforms: list of pygame.Rect objects
-        """
-        # A. Horizontal Movement
-        if self.knockback_timer > 0:
-            self.knockback_timer -= 1
-            self.velocity_x *= FRICTION # Slide while knocked back
-        elif inputs['left']:
-            self.velocity_x = -MOVE_SPEED
-            self.facing_right = False
-        elif inputs['right']:
-            self.velocity_x = MOVE_SPEED
-            self.facing_right = True
-        else:
-            # Friction (slide to a stop)
-            self.velocity_x *= FRICTION
-            if abs(self.velocity_x) < 0.1:
-                self.velocity_x = 0
-
-        self.rect.x += self.velocity_x
-
-        # B. Horizontal Collisions (Wall hitting)
-        for platform in platforms:
-            if self.rect.colliderect(platform):
-                if self.velocity_x > 0: # Moving Right
-                    self.rect.right = platform.left
-                elif self.velocity_x < 0: # Moving Left
-                    self.rect.left = platform.right
-                self.velocity_x = 0
-
-        # C. Vertical Movement (Gravity + Jumping)
-        if inputs['jump'] and self.on_ground:
-            self.velocity_y = JUMP_FORCE
-            self.on_ground = False
-        
-        self.velocity_y += GRAVITY
-        self.rect.y += self.velocity_y
-
-        # D. Vertical Collisions (Landing)
-        self.on_ground = False # Assume falling until proven otherwise
-        for platform in platforms:
-            if self.rect.colliderect(platform):
-                if self.velocity_y > 0: # Falling down
-                    self.rect.bottom = platform.top
-                    self.velocity_y = 0
-                    self.on_ground = True
-                elif self.velocity_y < 0: # Bonking head
-                    self.rect.top = platform.bottom
-                    self.velocity_y = 0
-
-        # Animation State Logic
-        previous_state = self.current_state
-        
-        # Priority: Shoot > Walk > Idle
-        if inputs['shoot']:
-            self.current_state = 'shoot'
-        elif abs(self.velocity_x) > 0.5:
-            self.current_state = 'walk'
-        else:
-            self.current_state = 'idle'
-            
-        if self.current_state != previous_state:
-            self.animation_index = 0
-            
-        # Animate
-        frames = self.animations[self.current_state]
-        self.animation_index += self.animation_speed
-        if self.animation_index >= len(frames):
-            self.animation_index = 0
-            
-        current_frame = frames[int(self.animation_index)]
-
-        # Sprite direction flip
-        if self.facing_right:
-            self.image = current_frame
-        else:
-            self.image = pygame.transform.flip(current_frame, True, False)
-
-        # Update Invincibility Visuals
-        if self.invincible_timer > 0:
-            self.invincible_timer -= 1
-            # Flash effect: Toggle opacity every 10 frames
-            if (self.invincible_timer // 10) % 2 == 0:
-                self.image.set_alpha(100) # Semi-transparent
-            else:
-                self.image.set_alpha(255) # Normal
-        else:
-            self.image.set_alpha(255)
-
-    def draw(self, screen, offset_x):
-        # Draw offset to center the 60x60 sprite on the 30x60 hitbox
-        # X: (60 - 30) / 2 = 15 pixels left
-        # Y: 60 - 60 = 0 pixels up (aligned)
-        player_draw_pos = (self.rect.x - offset_x - 15, self.rect.y)
-        screen.blit(self.image, player_draw_pos)
-
-
-# ==========================================
-# 3. ENEMY CLASS
-# ==========================================
-class Enemy(pygame.sprite.Sprite):
-    def __init__(self, x, y, patrol_distance=150, speed=2):
-        super().__init__()
-        # Visuals
-        try:
-            self.image = pygame.image.load("assets/images/enemy_slime.png").convert_alpha()
-            self.image = pygame.transform.scale(self.image, (50, 50)) # Slighty bigger visual
-        except (FileNotFoundError, pygame.error):
-            self.image = pygame.Surface((40, 40))
-            self.image.fill(COLOR_ENEMY)
-
-        # Hitbox: 40x40 (slightly bigger than original 30x30)
-        self.rect = pygame.Rect(x, y, 40, 40)
-        
-        # AI Logic
-        self.start_x = x
-        self.patrol_limit = patrol_distance
-        self.direction = 1 # 1 = Right, -1 = Left
-        self.speed = speed
-        
-        # Physics
-        self.velocity_y = 0
-        self.on_ground = False
-
-    def draw(self, screen, offset_x):
-        # Draw offset to center 50x50 sprite on 40x40 hitbox
-        # X: (50 - 40) / 2 = 5 pixels left
-        # Y: 50 - 40 = 10 pixels up (align bottom)
-        draw_pos = (self.rect.x - offset_x - 5, self.rect.y - 10)
-        screen.blit(self.image, draw_pos)
-
-    def update(self, platforms):
-        # Ledge Detection (Turn around if about to fall)
-        if self.on_ground:
-            look_ahead_x = self.rect.right + 2 if self.direction > 0 else self.rect.left - 2
-            check_point = (look_ahead_x, self.rect.bottom + 2)
-            
-            has_ground = False
-            for platform in platforms:
-                if platform.collidepoint(check_point):
-                    has_ground = True
-                    break
-            
-            if not has_ground:
-                self.direction *= -1
-                if self.direction > 0:
-                    self.start_x = self.rect.x
-                else:
-                    self.start_x = self.rect.x - self.patrol_limit
-
-        # Patrol Movement (Left/Right)
-        self.rect.x += self.speed * self.direction
-
-        # Horizontal Collisions (Walls)
-        for platform in platforms:
-            if self.rect.colliderect(platform):
-                # Toe-stub check
-                if self.rect.bottom > platform.top + WALL_TOLERANCE:
-                    if self.direction > 0: # Moving Right
-                        self.rect.right = platform.left
-                        self.direction = -1 
-                        self.start_x = self.rect.x - self.patrol_limit
-                    elif self.direction < 0: # Moving Left
-                        self.rect.left = platform.right
-                        self.direction = 1 
-                        self.start_x = self.rect.x
-        
-        # Check boundaries relative to start position
-        if self.rect.x > self.start_x + self.patrol_limit:
-            self.direction = -1
-        elif self.rect.x < self.start_x:
-            self.direction = 1
-            
-        # Gravity
-        self.velocity_y += GRAVITY
-        self.rect.y += self.velocity_y
-        
-        # Vertical Collisions
-        self.on_ground = False
-        for platform in platforms:
-            if self.rect.colliderect(platform):
-                if self.velocity_y > 0: # Falling
-                    self.rect.bottom = platform.top
-                    self.velocity_y = 0
-                    self.on_ground = True
-                elif self.velocity_y < 0: # Bonking head
-                    self.rect.top = platform.bottom
-                    self.velocity_y = 0
-
-
-# ==========================================
-# 3.3. GOLDEN MANGO CLASS (Win Condition)
-# ==========================================
-class GoldenMango(pygame.sprite.Sprite):
-    def __init__(self, x, y):
-        super().__init__()
-        self.image = pygame.Surface((30, 30))
-        self.image.fill(COLOR_MANGO)
-        self.rect = self.image.get_rect()
-        self.rect.topleft = (x, y)
-        
-        # Simple bobbing animation
-        self.start_y = y
-        self.bob_offset = 0
-        self.bob_direction = 1
-        
-    def update(self):
-        # Bob up and down
-        self.bob_offset += 0.5 * self.bob_direction
-        if abs(self.bob_offset) > 10:
-            self.bob_direction *= -1
-            
-        self.rect.y = self.start_y + self.bob_offset
-
-    def draw(self, screen, offset_x):
-        mango_draw_pos = (self.rect.x - offset_x, self.rect.y)
-        if -50 < mango_draw_pos[0] < SCREEN_WIDTH + 50:
-            screen.blit(self.image, mango_draw_pos)
-
-
-# ==========================================
-# 3.5. BULLET CLASS
-# ==========================================
-class Bullet:
-    def __init__(self, x, y, direction):
-        self.rect = pygame.Rect(x, y, 10, 5)
-        self.speed = direction * 15
-        self.color = COLOR_BULLET
-
-    def update(self):
-        self.rect.x += self.speed
-
-    def draw(self, screen, offset_x):
-        # Create a new rect shifted by the camera offset
-        draw_rect = pygame.Rect(self.rect.x - offset_x, self.rect.y, self.rect.width, self.rect.height)
-        if -50 < draw_rect.x < SCREEN_WIDTH + 50:
-            pygame.draw.rect(screen, self.color, draw_rect)
-
-
-# ==========================================
-# 3.7. PARTICLE CLASSES
-# ==========================================
-class DustParticle:
-    def __init__(self, x, y, color):
-        self.x = x
-        self.y = y
-        self.vx = random.uniform(-2, 2)
-        self.vy = random.uniform(-5, -2)
-        self.life = random.randint(40, 60)
-        self.color = color
-        self.size = 3
-
-    def update(self):
-        self.x += self.vx
-        self.y += self.vy
-        self.vy += 0.2  # Gravity
-        self.life -= 1
-        self.size = max(0, self.size - 0.05)
-
-    def draw(self, screen, offset_x):
-        if self.life > 0:
-            draw_pos = (self.x - offset_x, self.y)
-            pygame.draw.circle(screen, self.color, draw_pos, int(self.size))
-
-
-class StarParticle:
-    def __init__(self, x, y):
-        self.x = x
-        self.y = y
-        # Explosion velocity
-        angle = random.uniform(0, 6.28) # 0 to 2pi
-        speed = random.uniform(2, 6)
-        self.vx = math.cos(angle) * speed
-        self.vy = math.sin(angle) * speed
-        
-        self.life = random.randint(30, 50)
-        self.original_life = self.life
-        self.color = (255, 215, 0)
-        # Randomly vary color slightly
-        if random.random() > 0.5:
-            self.color = (255, 255, 100)
-            
-        self.size = random.uniform(3, 6)
-        self.rotation = random.uniform(0, 360)
-        self.rot_speed = random.uniform(-5, 5)
-
-    def update(self):
-        self.x += self.vx
-        self.y += self.vy
-        self.vx *= 0.95 # Friction
-        self.vy *= 0.95
-        
-        self.rotation += self.rot_speed
-        self.life -= 1
-        self.size *= 0.95 # Shrink
-
-    def draw(self, screen, offset_x):
-        if self.life > 0:
-            cx = self.x - offset_x
-            cy = self.y
-            
-            points = [
-                (cx, cy - self.size), # Top
-                (cx + self.size * 0.6, cy), # Right
-                (cx, cy + self.size), # Bottom
-                (cx - self.size * 0.6, cy) # Left
-            ]
-            
-            pygame.draw.polygon(screen, self.color, points)
-
-
-# ==========================================
-# 4. GAME ENGINE CLASS
-# ==========================================
 class GameEngine:
     def __init__(self, bci_controller):
         pygame.init()
@@ -437,7 +15,7 @@ class GameEngine:
         self.bci = bci_controller
         
         # State Management
-        self.state = STATE_MENU
+        self.state = STATE_CALIBRATION
         self.current_level_index = 0
         
         # Menu Selection
@@ -460,12 +38,21 @@ class GameEngine:
         # Combat
         self.shoot_cooldown = 0
         self.game_over = False        
+        
+        # Focus Shield Logic
+        self.focus_timer = 0
+        self.OPTIONS_FOCUS_THRESHOLD = 0.9
+        self.OPTIONS_FOCUS_DURATION = 4 * FPS # 4 seconds
+        self.current_focus_score = 0.0
+
+        # Calibration UX
+        self.calibration_status_msg = ""
+        self.calibration_msg_timer = 0
 
     def load_level(self, level_index):
         """Loads a specific level configuration."""
         self.current_level_index = level_index
         config = LEVEL_LIST[level_index]
-        print(f"Loading Level: {config.name}")
         
         # Reset Player
         start_x, start_y = config.start_pos
@@ -513,17 +100,22 @@ class GameEngine:
                     self.load_level(self.selected_menu_index)
 
         # 2. Handle Continuous inputs (BCI) with Cooldown
+        # Also check for forced recalibration
+        cmd = self.bci.get_current_command()
+        if cmd == "NOISY" or cmd.startswith("CALIBRATING_"):
+            self.state = STATE_CALIBRATION
+            if cmd == "NOISY":
+                self.calibration_status_msg = "Recalibrating due to signal noise..."
+                self.calibration_msg_timer = pygame.time.get_ticks()
+            return
+
         if self.menu_cooldown > 0:
             self.menu_cooldown -= 1
         else:
-            bci_command = self.bci.get_current_command()
-            if bci_command == "LEFT CLENCH": # UP
-                self.selected_menu_index = (self.selected_menu_index - 1) % len(self.menu_options)
-                self.menu_cooldown = 30 # 0.5s cooldown
-            elif bci_command == "RIGHT CLENCH": # DOWN
+            if cmd == "BLINK": # Scroll Down (Looping)
                 self.selected_menu_index = (self.selected_menu_index + 1) % len(self.menu_options)
-                self.menu_cooldown = 30
-            elif bci_command == "JAW": # Select
+                self.menu_cooldown = 45 # 0.75s cooldown
+            elif cmd == "JAW_CLENCH": # Select
                 self.load_level(self.selected_menu_index)
                 self.menu_cooldown = 60
 
@@ -547,7 +139,6 @@ class GameEngine:
             
             if i == self.selected_menu_index:
                 # Draw cursor/arrow
-                cursor_rect = pygame.Rect(rect.left - 40, rect.centery - 5, 20, 10)
                 pygame.draw.polygon(self.screen, color, [
                     (rect.left - 30, rect.centery),
                     (rect.left - 40, rect.top + 5),
@@ -563,11 +154,21 @@ class GameEngine:
         """
         keys = pygame.key.get_pressed()
         bci_command = self.bci.get_current_command() 
+        hand_cmd = self.bci.check_hand_clench()
+        
+
+        # Check for forced recalibration
+        if bci_command.startswith("CALIBRATING_") or bci_command == "NOISY":
+             self.state = STATE_CALIBRATION
+             if bci_command == "NOISY":
+                 self.calibration_status_msg = "Recalibrating due to signal noise..."
+                 self.calibration_msg_timer = pygame.time.get_ticks()
+             return {'left': False, 'right': False, 'jump': False, 'shoot': False}
 
         inputs = {
-            'left': keys[pygame.K_LEFT] or keys[pygame.K_a] or (bci_command == "LEFT CLENCH"),
-            'right': keys[pygame.K_RIGHT] or keys[pygame.K_d] or (bci_command == "RIGHT CLENCH"),
-            'jump': keys[pygame.K_UP] or keys[pygame.K_w] or (bci_command == "JAW"),
+            'left': keys[pygame.K_LEFT] or keys[pygame.K_a] or (hand_cmd == "LEFT_CLENCH"), 
+            'right': keys[pygame.K_RIGHT] or keys[pygame.K_d] or (hand_cmd == "RIGHT_CLENCH"), 
+            'jump': keys[pygame.K_UP] or keys[pygame.K_w] or (bci_command == "JAW_CLENCH"),
             'shoot': keys[pygame.K_SPACE] or (bci_command == "BLINK")
         }
         return inputs
@@ -586,8 +187,110 @@ class GameEngine:
         self.player.hp = 0
         self.state = STATE_GAME_OVER
 
+    def update_calibration(self):
+        current_time = pygame.time.get_ticks()
+
+        for event in pygame.event.get():
+             if event.type == pygame.QUIT:
+                self.running = False
+        
+        command = self.bci.get_current_command()
+        
+        if command == "NOISY":
+            self.calibration_status_msg = "Noise detected! Retrying..."
+            self.calibration_msg_timer = current_time
+        elif command.startswith("CALIBRATING_"):
+            # Update state variables to be used by draw_calibration
+            self.current_calibration_phase = command.replace("CALIBRATING_", "")
+            
+            # Clear message after 2 seconds if it was warning about noise
+            if self.calibration_status_msg and (current_time - self.calibration_msg_timer > 2000):
+                 self.calibration_status_msg = ""
+        elif command != "NOISY" and not command.startswith("CALIBRATING_"):
+            # Calibration Complete
+            self.state = STATE_MENU
+            
+    def draw_calibration(self):
+        self.screen.fill((0, 0, 0)) # Pure black for focus
+        
+        current_time = pygame.time.get_ticks()
+        
+        # Fonts
+        font_large = pygame.font.Font(None, 60)
+        font_small = pygame.font.Font(None, 40)
+        font_warn = pygame.font.Font(None, 40)
+        
+        # Main Title
+        if not hasattr(self, 'current_calibration_phase'):
+            self.current_calibration_phase = "NEUTRAL"
+            
+        phase_titles = {
+            "NEUTRAL": ("CALIBRATION 1/5: RELAX", (0, 255, 255)),
+            "JAW_CLENCH": ("CALIBRATION 2/5: CLENCH JAW", (255, 100, 100)),
+            "BLINK": ("CALIBRATION 3/5: BLINK", (100, 255, 100)),
+            "LEFT_CLENCH": ("CALIBRATION 4/5: LEFT HAND CLENCH", (255, 0, 255)),
+            "RIGHT_CLENCH": ("CALIBRATION 5/5: RIGHT HAND CLENCH", (255, 165, 0))
+        }
+        
+        title_text, title_color = phase_titles.get(self.current_calibration_phase, ("CALIBRATING...", (0, 255, 255)))
+        
+        text1 = font_large.render(title_text, True, title_color)
+        rect1 = text1.get_rect(center=(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2 - 80))
+        self.screen.blit(text1, rect1)
+
+        instruction_map = {
+            "NEUTRAL": [
+                "Please relax and hold still for 7 seconds.",
+                "(Do not blink or clench jaw)"
+            ],
+            "JAW_CLENCH": [
+                "CLENCH your jaw",
+                "(Hold it for 7 seconds)"
+            ],
+            "BLINK": [
+                "BLINK your eyes repeatedly and naturally!",
+                "(Keep blinking for 7 seconds)"
+            ],
+            "LEFT_CLENCH": [
+                "CLENCH your LEFT hand",
+                "(Hold it for 7 seconds)"
+            ],
+            "RIGHT_CLENCH": [
+                "CLENCH your RIGHT hand",
+                "(Hold it for 7 seconds)"
+            ]
+        }
+        
+        lines = instruction_map.get(self.current_calibration_phase, ["Please wait..."])
+            
+        for i, line in enumerate(lines):
+            txt = font_small.render(line, True, (200, 200, 200))
+            rect = txt.get_rect(center=(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2 + (i * 40)))
+            self.screen.blit(txt, rect)
+        
+        # Loading animation
+        dots = "." * (int(current_time / 500) % 4)
+        text_dots = font_small.render(dots, True, (0, 255, 255))
+        rect_dots = text_dots.get_rect(center=(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2 + 100))
+        self.screen.blit(text_dots, rect_dots)
+
+        # Error/Status Message (if any)
+        if self.calibration_status_msg:
+             text_warn = font_warn.render(self.calibration_status_msg, True, (255, 50, 50))
+             rect_warn = text_warn.get_rect(center=(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2 + 150))
+             self.screen.blit(text_warn, rect_warn)
+        
+        pygame.display.flip()
+
     def run(self):
         while self.running:
+            if self.state == STATE_CALIBRATION:
+                self.update_calibration()
+                if self.running:
+                     self.draw_calibration()
+                self.clock.tick(FPS)
+                continue
+
             if self.state == STATE_MENU:
                 self.update_menu()
                 if self.running: # Check again in case quit
@@ -604,10 +307,13 @@ class GameEngine:
                     self.running = False
                 
                 if event.type == pygame.KEYDOWN:
-                    # R to Restart
+                    # R to Restart or Recalibrate
                     if event.key == pygame.K_r:
                         if self.state == STATE_GAME_OVER or self.state == STATE_LEVEL_CLEARED:
                             self.load_level(self.current_level_index)
+                        elif self.state == STATE_PAUSED:
+                            self.bci.force_recalibration()
+                            self.state = STATE_CALIBRATION
 
                     # ESC Handling
                     elif event.key == pygame.K_ESCAPE:
@@ -627,6 +333,30 @@ class GameEngine:
             if self.state != STATE_PAUSED:
                 if self.state == STATE_PLAYING or self.state == STATE_GAME_OVER:
                     inputs = self._get_inputs()
+                    
+                    # --- Update Focus Shield Logic ---
+                    if self.player:
+                        # Check Focus Score
+                        try:
+                            focus_score = self.bci.check_relaxation(silent=True)
+                            self.current_focus_score = focus_score
+                            
+                            if focus_score >= self.OPTIONS_FOCUS_THRESHOLD:
+                                if not self.player.shield:
+                                    self.focus_timer += 1
+                            else:
+                                self.focus_timer = 0
+                                
+                            # Grant Shield
+                            if self.focus_timer >= self.OPTIONS_FOCUS_DURATION:
+                                if not self.player.shield:
+                                    self.player.shield = True
+                                    self.focus_timer = 0
+                                    self.spawn_win_effect(self.player.rect.centerx, self.player.rect.centery) 
+                                    
+                        except Exception as e:
+                            print(f"BCI Focus Check Error: {e}")
+                    # ---------------------------------
                 
                 if self.state == STATE_PLAYING:
                     self.player.update(inputs, self.platforms)
@@ -659,7 +389,8 @@ class GameEngine:
                         # Bullet height adjustment for new sprite
                         bullet_y = self.player.rect.centery - 8
                         self.bullets.append(Bullet(self.player.rect.centerx, bullet_y, direction))
-                        self.shoot_cooldown = 20
+                        self.shoot_cooldown = 60
+                        self.player.shoot_animation_timer = 15
 
                 # Update Bullets
                 for b in self.bullets:
@@ -751,9 +482,39 @@ class GameEngine:
             else:
                 # HP Display
                 if self.player:
-                    hp_text = f"Health: {self.player.hp} / {self.player.max_hp}"
-                    text = font.render(hp_text, True, (255, 255, 255))
+                    if self.player.shield:
+                         hp_val = self.player.hp + 1
+                         hp_col = (0, 255, 255) # Cyan/Blue
+                    else:
+                         hp_val = self.player.hp
+                         hp_col = (255, 255, 255) # White
+                         
+                    hp_text = f"Health: {hp_val} / {self.player.max_hp}"
+                    text = font.render(hp_text, True, hp_col)
                     self.screen.blit(text, (10, 10))
+                
+                # Focus Score Display
+                focus_color = (0, 255, 0) if self.current_focus_score >= self.OPTIONS_FOCUS_THRESHOLD else (200, 200, 200)
+                focus_text = f"Focus: {self.current_focus_score:.2f}"
+                f_surf = font.render(focus_text, True, focus_color)
+                self.screen.blit(f_surf, (10, 50))
+                
+                # Shield Progress Bar
+                if not self.player.shield:
+                    bar_width = 200
+                    bar_height = 20
+                    fill_pct = min(1.0, self.focus_timer / self.OPTIONS_FOCUS_DURATION)
+                    
+                    # Background
+                    pygame.draw.rect(self.screen, (50, 50, 50), (10, 90, bar_width, bar_height))
+                    # Fill
+                    pygame.draw.rect(self.screen, (0, 255, 255), (10, 90, bar_width * fill_pct, bar_height))
+                    # Border
+                    pygame.draw.rect(self.screen, (255, 255, 255), (10, 90, bar_width, bar_height), 2)
+                else:
+                    # Show "SHIELD ACTIVE" text
+                    s_text = font.render("SHIELD ACTIVE", True, (0, 255, 255))
+                    self.screen.blit(s_text, (10, 90))
 
             # Pause Overlay
             if self.state == STATE_PAUSED:
@@ -771,6 +532,11 @@ class GameEngine:
                 sub_text = font.render("Press M for Menu, ESC to Resume", True, (200, 200, 200))
                 sub_rect = sub_text.get_rect(center=(SCREEN_WIDTH/2, SCREEN_HEIGHT/2 + 10))
                 self.screen.blit(sub_text, sub_rect)
+                
+                # Recalibrate Prompt
+                recal_text = font.render("Press R to Recalibrate BCI", True, (0, 255, 255))
+                recal_rect = recal_text.get_rect(center=(SCREEN_WIDTH/2, SCREEN_HEIGHT/2 + 50))
+                self.screen.blit(recal_text, recal_rect)
 
             pygame.display.flip()
             self.clock.tick(FPS)
